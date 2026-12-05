@@ -10,7 +10,7 @@ A small explorer descends into the ruins of an ancient city swallowed by jungle,
 
 ## Play
 
-Open `output/the-overgrown-city.html` in a desktop browser (Chrome, Edge or Firefox). Everything is drawn and synthesized in code.
+Play it online at **https://shubhu121.github.io/the-overgrown-city/**, or open `output/the-overgrown-city.html` in a desktop browser (Chrome, Edge or Firefox). Everything is drawn and synthesized in code.
 
 | Key | Action |
 | --- | --- |
