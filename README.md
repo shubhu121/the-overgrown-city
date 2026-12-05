@@ -58,7 +58,6 @@ tools/run_checks.js              runs the level checks in Node
 tools/mech.js                    scripted-input mechanics tests (headless Chromium)
 tools/final.js                   frame cost, audio signal, determinism
 tools/trailer.js                 records the trailer (frames to ffmpeg, soundtrack in real time)
-.github/workflows/pages.yml       publishes index.html and output/ to GitHub Pages on every push to main
 media/                           trailer, poster, screenshots
 ```
 
