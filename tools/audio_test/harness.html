@@ -1,0 +1,342 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>AudioSys test harness</title>
+</head>
+<body>
+<h1>AudioSys harness</h1>
+<pre id="log"></pre>
+
+<!-- the module under test -->
+<script src="../../src/oc/02_audio.js"></script>
+
+<script>
+/* ------------------------------------------------------------------
+   Harness helpers. Everything is driven from the Playwright script.
+   ------------------------------------------------------------------ */
+window.H = (function () {
+  'use strict';
+
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  let tap = null;
+  let ticker = null;
+  let frame = 0;
+
+  /* A second analyser tapped off the master node so we can read the
+     signal with a long window without disturbing the real graph. */
+  function ensureTap() {
+    if (!tap && window.__audio && window.__audio.master) {
+      tap = window.__audio.ctx.createAnalyser();
+      tap.fftSize = 2048;
+      tap.smoothingTimeConstant = 0;
+      window.__audio.master.connect(tap);
+    }
+    return tap;
+  }
+
+  function readPeak(a) {
+    if (!a) return 0;
+    const buf = new Float32Array(a.fftSize);
+    a.getFloatTimeDomainData(buf);
+    let m = 0;
+    for (let i = 0; i < buf.length; i++) {
+      const v = buf[i] < 0 ? -buf[i] : buf[i];
+      if (v > m) m = v;
+    }
+    return m;
+  }
+
+  /* Peak of the signal the player actually hears: __audio.analyser sits
+     after the compressor, so it is the post-compressor output. */
+  function peakNow() {
+    return readPeak(window.__audio ? window.__audio.analyser : null);
+  }
+
+  /* Peak before the compressor (master tap) - diagnostic only. */
+  function peakPre() {
+    return readPeak(ensureTap());
+  }
+
+  /* Peak over a time window (the tap keeps ~0.68 s of history). */
+  async function peakOver(ms) {
+    const t0 = performance.now();
+    let m = 0, pre = 0;
+    while (performance.now() - t0 < ms) {
+      const v = peakNow();
+      if (v > m) m = v;
+      const p = peakPre();
+      if (p > pre) pre = p;
+      await sleep(12);
+    }
+    return { peak: m, pre: pre };
+  }
+
+  function startTicker() {
+    if (ticker) return;
+    ticker = setInterval(() => { frame++; window.AudioSys.tick(frame); }, 16);
+  }
+  function stopTicker() {
+    if (ticker) { clearInterval(ticker); ticker = null; }
+  }
+
+  /* ---- phases ---------------------------------------------------- */
+
+  /* Every public method must be a silent no-op before start(). */
+  function preStartChecks() {
+    const out = { calls: [], threw: null, identity: {} };
+    const A = window.AudioSys;
+    const calls = [
+      ['resume',     () => A.resume()],
+      ['isStarted',  () => A.isStarted()],
+      ['isMuted',    () => A.isMuted()],
+      ['setMuted',   () => A.setMuted(true)],
+      ['toggleMute', () => A.toggleMute()],
+      ['tick',       () => A.tick(1)],
+      ['setArea',    () => A.setArea('ruin')],
+      ['setAreaBad', () => A.setArea('nope')],
+      ['setRain',    () => A.setRain(0.5)],
+      ['setWet',     () => A.setWet(0.5)],
+      ['setNight',   () => A.setNight(0.5)],
+      ['sfx',        () => A.sfx('hit')],
+      ['sfxBad',     () => A.sfx('not_a_sound')],
+      ['loop',       () => A.loop('grapple', true)],
+      ['loopBad',    () => A.loop('not_a_loop', true)],
+      ['reseed',     () => A.reseed(999)],
+      ['tickMany',   () => { for (let i = 0; i < 10000; i++) A.tick(i); }]
+    ];
+    for (const [name, fn] of calls) {
+      try {
+        const r = fn();
+        out.calls.push({ name, ok: true, ret: (typeof r === 'object' ? '[obj]' : r) });
+      } catch (e) {
+        out.threw = out.threw || [];
+        out.threw.push({ name, msg: String(e && e.message) });
+      }
+    }
+    const api = window.__audio;
+    out.stillNull = { ctx: api.ctx === null, master: api.master === null, analyser: api.analyser === null };
+    out.identity = {
+      exists: !!api,
+      ctx: api && api.ctx,
+      master: api && api.master,
+      analyser: api && api.analyser,
+      sameObject: window.__audio === A.api
+    };
+    return out;
+  }
+
+  function boot() {
+    const A = window.AudioSys;
+    const apiBefore = window.__audio;
+    A.reseed(12345);
+    A.setMuted(false);
+    A.setArea('canopy');
+    A.start();
+    const ctx = window.__audio.ctx;
+    return {
+      started: A.isStarted(),
+      ctxState: ctx ? ctx.state : null,
+      hasMaster: !!window.__audio.master,
+      hasAnalyser: !!window.__audio.analyser,
+      sameObject: window.__audio === apiBefore,
+      apiIsAudioSysApi: window.__audio === A.api,
+      sampleRate: ctx ? ctx.sampleRate : null
+    };
+  }
+
+  /* Music measurement: real-time, ticks driven at 60 Hz. */
+  async function measureArea(name, seconds) {
+    const A = window.AudioSys;
+    startTicker();
+    A.setArea(name);
+    await sleep(1900);                 // let the 1.5 s cross-fade finish
+    const base = peakNow();
+    const p = await peakOver(seconds * 1000);
+    return { area: name, base: base, peak: p.peak, pre: p.pre };
+  }
+
+  const SFX_DUR = {
+    relic: 4400, plume: 2900, boss_die: 3900, thunder: 2300, boss_roar: 1900,
+    statue_wake: 1900, boss_slam: 1500, death: 1500, shrine: 1700, checkpoint: 1700,
+    gate: 1100, break: 1000, splash: 1000, statue_throw: 800, explosion: 1100,
+    drip: 900, snake: 800, crumble: 700, swing: 500, kill: 600, hit: 500, hurt: 600
+  };
+
+  /* Sound effect measurement. The music is faded out first (setArea
+     ramps the music bus to 0 and the pending switch only happens inside
+     tick(), which we stop calling) so the numbers are effect-only. */
+  async function measureSfx(names) {
+    const A = window.AudioSys;
+    stopTicker();
+    A.setArea('canopy');
+    await sleep(1600);                 // music bus fades out
+
+    const out = [];
+    let settle = 900;
+    for (const name of names) {
+      const dur = SFX_DUR[name] || 400;
+      await sleep(settle);
+      settle = Math.max(900, dur + 500);
+      const base = peakNow();
+      const started = A.sfx(name);
+      const p = await peakOver(dur);
+      out.push({
+        name: name, started: started, base: base, peak: p.peak, pre: p.pre,
+        delta: p.peak - base, silent: !(p.peak > base + 0.002)
+      });
+    }
+    return out;
+  }
+
+  /* Fake-clock stress: 3600 ticks per area with a stubbed clock. */
+  function fakeTickStress(areas, frames) {
+    const A = window.AudioSys;
+    const c = window.__audio.ctx;
+    let fake = 0;
+    Object.defineProperty(c, 'currentTime', {
+      configurable: true,
+      get: function () { return fake; }
+    });
+    const results = [];
+    for (const a of areas) {
+      A.setArea(a);
+      fake = 0;
+      let err = null;
+      try {
+        for (let i = 0; i < frames; i++) {
+          fake += 1 / 60;
+          A.tick(i);
+        }
+      } catch (e) {
+        err = String(e && e.message);
+      }
+      results.push({ area: a, frames: frames, error: err, fakeTime: fake });
+    }
+    return results;
+  }
+
+  /* Mute / unmute / loops / continuous parameters. */
+  async function miscChecks() {
+    const A = window.AudioSys;
+    const out = {};
+
+    A.setRain(0.8); A.setWet(0.6); A.setNight(0.9);
+    startTicker();
+    await sleep(1200);
+
+    out.rainBed = peakNow();
+    A.setRain(0);
+    await sleep(1200);
+    out.afterRainOff = peakNow();
+
+    A.loop('grapple', true);
+    A.loop('grapple', true);            // idempotent
+    await sleep(700);
+    out.grapple = peakNow();
+    A.loop('grapple', false);
+    A.loop('grapple', false);           // idempotent
+    await sleep(700);
+    out.grappleOff = peakNow();
+
+    A.loop('waterfall', true);
+    await sleep(700);
+    out.waterfall = peakNow();
+    A.loop('waterfall', false);
+    await sleep(700);
+    out.waterfallOff = peakNow();
+
+    A.loop('bogus', true);               // must not throw
+    out.bogusLoopOk = true;
+
+    A.setMuted(true);
+    await sleep(500);
+    out.mutedPeak = peakNow();
+    out.mutedFlag = A.isMuted();
+    A.setMuted(false);
+    await sleep(500);
+    out.unmutedPeak = peakNow();
+    out.unmutedFlag = A.isMuted();
+    out.toggleResult = [A.toggleMute(), A.isMuted()];
+    A.toggleMute();
+    await sleep(200);
+
+    A.setWet(0.8); A.setNight(0.8); A.setRain(0.5);
+    await sleep(300);
+    out.afterParams = peakNow();
+
+    stopTicker();
+    return out;
+  }
+
+  /* Determinism / variation check: render the whole engine offline
+     (OfflineAudioContext) and hash the PCM. Same seed -> identical hash,
+     different seed -> different hash, and the mix must keep evolving
+     (no repeated chunk) over a long render. */
+  async function offlineRender(frames, seed, area) {
+    const OAC = window.OfflineAudioContext;
+    const seconds = frames / 60 + 1;
+    window.AudioContext = function () { return new OAC(1, Math.ceil(44100 * seconds), 44100); };
+    const A = window.AudioSys;
+    A.reseed(seed);
+    A.start();
+    const c = window.__audio.ctx;
+    if (!c || !c.startRendering) return { error: 'offline context unavailable' };
+    let fake = 0;
+    Object.defineProperty(c, 'currentTime', {
+      configurable: true,
+      get: function () { return fake; }
+    });
+    A.setArea(area);
+    for (let i = 0; i < frames; i++) { fake += 1 / 60; A.tick(i); }
+    const buf = await c.startRendering();
+    const d = buf.getChannelData(0);
+    let h = 2166136261 >>> 0;
+    let peak = 0, sum = 0;
+    const CH = 4 * 44100;                    // 4 s chunks
+    const chunks = [];
+    let ch = 2166136261 >>> 0;
+    for (let i = 0; i < d.length; i++) {
+      const q = Math.round(d[i] * 100000);
+      h = Math.imul(h ^ (q & 0xff), 16777619) >>> 0;
+      h = Math.imul(h ^ ((q >>> 8) & 0xff), 16777619) >>> 0;
+      ch = Math.imul(ch ^ (q & 0xff), 16777619) >>> 0;
+      ch = Math.imul(ch ^ ((q >>> 8) & 0xff), 16777619) >>> 0;
+      if ((i + 1) % CH === 0) { chunks.push(ch >>> 0); ch = 2166136261 >>> 0; }
+      const a = Math.abs(d[i]);
+      if (a > peak) peak = a;
+      sum += d[i] * d[i];
+    }
+    // 100 ms peak envelope: robust against sub-1e-5 float noise in the renderer
+    const env = [];
+    const ENV = 441;
+    for (let i = 0; i + ENV <= d.length; i += ENV) {
+      let m = 0;
+      for (let j = i; j < i + ENV; j++) { const a = Math.abs(d[j]); if (a > m) m = a; }
+      env.push(Math.round(m * 1e6) / 1e6);
+    }
+    return { hash: h >>> 0, peak: peak, rms: Math.sqrt(sum / d.length), chunks: chunks, env: env };
+  }
+
+  function identityCheck() {
+    const A = window.AudioSys;
+    const before = window.__audio;
+    A.setArea('temple');
+    const after = window.__audio;
+    return {
+      sameObject: before === after,
+      ctxIsReal: before.ctx instanceof (window.AudioContext || function () {}),
+      masterIsGain: !!(before.master && before.master.gain),
+      analyserIsAnalyser: !!(before.analyser && before.analyser.getFloatTimeDomainData)
+    };
+  }
+
+  return {
+    sleep, peakNow, peakOver, startTicker, stopTicker,
+    preStartChecks, boot, measureArea, measureSfx,
+    fakeTickStress, miscChecks, identityCheck, offlineRender
+  };
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,11 @@
+node_modules/
+.archon/
+.home/
+.plugin-cache/
+.skills/
+shots/
+media/seg/
+media/trailer-silent.mp4
+media/trailer-audio.webm
+media/trailer-video.log
+*.part.mp4
