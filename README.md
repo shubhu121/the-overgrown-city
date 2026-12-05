@@ -76,6 +76,7 @@ Useful URL options: `?seed=2` (default 1), `?play=1` (skip attract mode), `?room
 
 ## Notes
 
+- GitHub Pages serves this repository from the root of `main`: `index.html` redirects to `output/the-overgrown-city.html`.
 - The brief asked for M on both the map and mute. M and Tab open the map; N toggles sound.
 - The movement numbers live at the top of `src/oc/01_core.js` and `src/oc/04_world.js`.
 
